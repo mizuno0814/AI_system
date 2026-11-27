@@ -11,7 +11,7 @@
 :root{
   --ink:#22252b; --sub:#6b6f76; --paper:#f3f2ee; --card:#fffefb; --line:#dcd7ca;
   --gold:#a98332; --gold-d:#7d5f1f;
-  --in:#1b8a4c; --brk:#c76a00; --out:#2f62c9; --none:#7c828a;
+  --in:#1b8a4c; --brk:#c76a00; --out:#2f62c9; --none:#7c828a; --paid:#7a4fb5;
   --serif:"Zen Old Mincho","Hiragino Mincho ProN","Yu Mincho",serif;
   --sans:"Zen Kaku Gothic New","Hiragino Kaku Gothic ProN","Yu Gothic",Meiryo,sans-serif;
 }
@@ -38,7 +38,8 @@ main{max-width:960px;margin:0 auto;padding:18px 16px 56px}
   align-items:baseline;gap:2px 12px;text-align:left;background:var(--card);border:1px solid var(--line);
   border-left:7px solid var(--c);border-radius:6px;padding:12px 14px;min-height:76px;transition:background .15s}
 .person.out:hover,.person.none:hover{background:#fff}
-.person.out{--c:var(--out)} .person.none{--c:var(--none)}
+.person.out{--c:var(--out)} .person.none{--c:var(--none)} .person.paid{--c:var(--paid)}
+.person.paid:hover{background:#fff}
 .person.none .status{color:#c4c7cc}
 /* 出勤中:濃い緑の帯に白文字 */
 .person.in{--c:#0f4a2f;background:#1f7a47;border-color:#14573a;color:#fff}
@@ -63,10 +64,18 @@ dialog::backdrop{background:rgba(20,22,26,.55)}
 .acts{display:grid;gap:10px}
 .act{border:0;border-radius:8px;color:#fff;font-weight:700;font-size:1.2rem;min-height:66px}
 .act.in{background:var(--in)} .act.brk{background:var(--brk)} .act.out{background:var(--out)}
+.act.paid{background:var(--paid)}
 .act:active{filter:brightness(.9)}
+/* 使えないボタン(有給の条件がそろっていないときなど) */
+.act:disabled{background:#e3e4e7;color:#9a9ea5;cursor:not-allowed;filter:none}
+.act small{display:block;font-size:.8rem;font-weight:500;opacity:.9}
 .sub-acts{display:flex;justify-content:space-between;gap:10px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
 .ghost{background:transparent;border:1px solid var(--line);border-radius:6px;padding:9px 14px;min-height:44px;color:var(--sub)}
 .ghost.warn{color:var(--out);border-color:#d8bcbc}
+.ghost:disabled{opacity:.4;cursor:not-allowed}
+/* 「閉じる」と「有給」を、「閉じる」の小さい大きさのまま、同じ幅ですぐ横に並べる */
+.sub-acts.even{justify-content:flex-start}
+.sub-acts.even > *{width:4.9em;padding-left:4px;padding-right:4px}  /* 4.9em = 「閉じる」だけのときの幅(約78px) */
 .pin-form{display:grid;gap:12px}
 .pin-form input{font:inherit;font-size:1.4rem;letter-spacing:.3em;text-align:center;padding:10px;border:1px solid var(--line);border-radius:6px;background:#fff}
 .pin-form .act{background:var(--ink)}
@@ -184,10 +193,12 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbx_srmAOGFfZdeFP4VfAwyP
 
 const $ = s => document.querySelector(s);
 const S = { staff: [], pin: '', adminPin: false, pending: new Set() };
-const STAT_CLASS = { '出勤中': 'in', '休憩中': 'brk', '退勤済': 'out', '無': 'none' };
-const STAT_ORDER = { '出勤中': 0, '休憩中': 1, '退勤済': 2, '無': 3 };
+const STAT_CLASS = { '出勤中': 'in', '休憩中': 'brk', '退勤済': 'out', '有給': 'paid', '無': 'none' };
+const STAT_ORDER = { '出勤中': 0, '休憩中': 1, '退勤済': 2, '有給': 3, '無': 4 };
 const ACT = {
   in:        { label: '出勤',         cls: 'in'  },
+  paid:      { label: '有給',         cls: 'paid' },
+  cancelPaid:{ label: '有給解除' },
   brkStart:  { label: '休憩に入る',   cls: 'brk' },
   brkEnd:    { label: '休憩を終える', cls: 'brk' },
   out:       { label: '退勤',         cls: 'out' },
@@ -212,7 +223,8 @@ setInterval(tick, 1000); tick();
 
 /* ---------- 通信 ---------- */
 async function api(params) {
-  const q = new URLSearchParams(Object.assign({}, params, { pin: S.pin, _: Date.now() }));
+  // v=2: 有給ボタンのある画面であることをサーバーに知らせる
+  const q = new URLSearchParams(Object.assign({}, params, { pin: S.pin, v: 2, _: Date.now() }));
   const r = await fetch(API_URL + '?' + q.toString());
   if (!r.ok) throw new Error('通信に失敗しました');
   return r.json();
@@ -265,6 +277,7 @@ function shownIn(p) {
 
 /* ---------- 画面 ---------- */
 function detail(p) {
+  if (p.status === '有給') return '有給休暇';
   if (p.status === '休憩中') return '休憩開始 ' + p.brkTime + '、出勤 ' + shownIn(p);
   if (p.status === '退勤済') return '出勤 ' + shownIn(p) + ' から 退勤 ' + p.outTime;
   if (p.status === '出勤中') return '出勤 ' + shownIn(p) + (p.breaks ? '、休憩 ' + p.breaks + '回' : '');
@@ -296,15 +309,35 @@ function openSheet(p) {
   const acts = $('#acts'), sub = $('#subActs');
   acts.replaceChildren(); sub.replaceChildren();
 
-  p.actions.filter(a => !a.startsWith('cancel')).forEach(a => {
+  // 大きいボタン: 出勤・休憩・退勤。有給の日は「有給解除」だけ
+  p.actions.filter(a => !a.startsWith('cancel') && a !== 'paid' && ACT[a]).forEach(a => {
     const b = el('button', { type: 'button', class: 'act ' + ACT[a].cls }, ACT[a].label);
     b.onclick = () => run(p, a);
     acts.append(b);
   });
+  if (p.actions.indexOf('cancelPaid') >= 0) {
+    const b = el('button', { type: 'button', class: 'act paid' }, ACT.cancelPaid.label);
+    b.onclick = () => { if (confirm(p.name + ' さんの今日の有給を解除しますか?')) run(p, 'cancelPaid'); };
+    acts.append(b);
+  }
+
+  // 下の段: 「閉じる」と、同じ形・同じ大きさの「有給」を横に並べる
   const close = el('button', { type: 'button', class: 'ghost' }, '閉じる');
   close.onclick = () => $('#sheet').close();
   sub.append(close);
-  p.actions.filter(a => a.startsWith('cancel')).forEach(a => {
+  sub.classList.toggle('even', p.actions.indexOf('paid') >= 0);
+  if (p.actions.indexOf('paid') >= 0) {
+    // 有給: 一度も有給が付いていない人には出さない(サーバーが actions に 'paid' を入れない)。
+    // 残りがあれば「有給」、使い切ったら「有給無し」(押せない)
+    const b = el('button', { type: 'button', class: 'ghost' }, ACT.paid.label);
+    if (p.paidOk) b.onclick = () => { if (confirm(p.name + ' さんの今日を有給にしますか?')) run(p, 'paid'); };
+    else {
+      b.disabled = true;
+      if (p.paidState === 'empty') b.textContent = '有給無し';
+    }
+    sub.append(b);
+  }
+  p.actions.filter(a => a.startsWith('cancel') && a !== 'cancelPaid' && ACT[a]).forEach(a => {
     const b = el('button', { type: 'button', class: 'ghost warn' }, ACT[a].label);
     b.onclick = () => { if (confirm(p.name + ' さんの打刻を取り消しますか?')) run(p, a); };
     sub.append(b);
@@ -312,12 +345,48 @@ function openSheet(p) {
   $('#sheet').showModal();
 }
 
+/* ---------- 位置と端末(出勤・退勤のときだけ打刻ログに残す) ---------- */
+// この端末の目印(初回に作ってこの端末に保存。ログアウトしても変わらない)
+function deviceId() {
+  try {
+    let id = localStorage.getItem('rv_dev');
+    if (!id) { id = Math.random().toString(36).slice(2, 6); localStorage.setItem('rv_dev', id); }
+    return id;
+  } catch (_) { return ''; }
+}
+// 例: 「iPhone iOS 18.1 / Safari / #a3f9」
+function deviceName() {
+  const u = navigator.userAgent;
+  let os = 'その他';
+  if (/iPhone/.test(u)) os = 'iPhone iOS ' + ((u.match(/OS (\d+(?:_\d+)?)/) || [])[1] || '').replace('_', '.');
+  else if (/iPad/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1)) os = 'iPad';
+  else if (/Android/.test(u)) os = 'Android ' + ((u.match(/Android ([\d.]+)/) || [])[1] || '');
+  else if (/Windows/.test(u)) os = 'Windows';
+  else if (/Mac OS X/.test(u)) os = 'Mac';
+  const br = /Line\//.test(u) ? 'LINE' : /Edg/.test(u) ? 'Edge' : /CriOS|Chrome\//.test(u) ? 'Chrome'
+    : /FxiOS|Firefox\//.test(u) ? 'Firefox' : /Safari\//.test(u) ? 'Safari' : 'ブラウザ不明';
+  const id = deviceId();
+  return os.trim() + ' / ' + br + (id ? ' / #' + id : '');
+}
+// 位置を取る。取れなくても打刻は止めない(理由をログに残す)
+function where() {
+  const dev = deviceName();
+  return new Promise(res => {
+    if (!navigator.geolocation) { res({ dev, geo: 'この端末では取得できません' }); return; }
+    navigator.geolocation.getCurrentPosition(
+      pos => res({ dev, lat: pos.coords.latitude.toFixed(6), lng: pos.coords.longitude.toFixed(6), acc: Math.round(pos.coords.accuracy) }),
+      err => res({ dev, geo: err.code === 1 ? '位置の利用が許可されていません' : err.code === 3 ? '時間切れで取得できず' : '取得できず' }),
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 });
+  });
+}
+
 async function run(p, act) {
   $('#sheet').close();
   const pressedAt = nowHM();  // ボタンを押した時刻
   S.pending.add(p.row); render();
   try {
-    const r = await api({ op: 'punch', row: p.row, name: p.name, act: act });
+    const extra = (act === 'in' || act === 'out') ? await where() : {};
+    const r = await api(Object.assign({ op: 'punch', row: p.row, name: p.name, act: act }, extra));
     if (r.code === 'PIN') { askPin(r.error); return; }
     if (!r.ok) { toast(r.error || '打刻に失敗しました', true); if (r.reload) load(true); return; }
     const i = S.staff.findIndex(x => x.row === p.row);
@@ -361,13 +430,6 @@ $('#addForm').addEventListener('submit', async e => {
   }
 });
 
-/* ---------- ログアウト ---------- */
-$('#logoutBtn').onclick = () => {
-  if (!confirm('この端末のログインを解除しますか?')) return;
-  try { localStorage.removeItem('rv_pin'); } catch (_) {}
-  location.reload();
-};
-
 /* ---------- スタッフ削除 ---------- */
 $('#delBtn').onclick = () => {
   if (!S.staff.length) { toast('削除できるスタッフがいません', true); return; }
@@ -400,6 +462,13 @@ $('#delForm').addEventListener('submit', async e => {
     btn.disabled = false;
   }
 });
+
+/* ---------- ログアウト ---------- */
+$('#logoutBtn').onclick = () => {
+  if (!confirm('この端末のログインを解除しますか?')) return;
+  try { localStorage.removeItem('rv_pin'); } catch (_) {}
+  location.reload();
+};
 
 /* ---------- ログイン(パスワード) ---------- */
 function askPin(msg) {
